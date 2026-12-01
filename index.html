@@ -241,6 +241,28 @@ tr:hover td{background:#fafbfc}
     <div id="mo-top-tbl" style="margin-top:12px"></div>
   </div>
   <div class="card">
+    <div class="card-h"><h3>Top common names within a MoA code</h3><span class="note">independent filters · tip: clicking a bar in the Top N MoA chart above also opens that code here</span></div>
+    <div class="filters" style="margin-bottom:10px">
+      <label>System<select id="dr-sys">
+        <option value="HRAC">HRAC – herbicide</option><option value="IRAC">IRAC – insecticide</option><option value="FRAC">FRAC – fungicide</option>
+      </select></label>
+      <label>MoA code(s) — choose one or more<div id="mo-code"></div></label>
+      <label>Top N common names<select id="dr-topn"><option>5</option><option selected>10</option><option>15</option><option>20</option><option>30</option><option value="999">All</option></select></label>
+      <label>Metric<select id="dr-metric"></select></label>
+      <label>From year<select id="dr-from"></select></label>
+      <label>To year<select id="dr-to"></select></label>
+      <label>Mixtures<select id="dr-split">
+        <option value="full">Count full volume</option><option value="split">Split equally between codes</option>
+      </select></label>
+      <label>Common names to compare by year<div id="mo-chems"></div></label>
+    </div>
+    <div class="grid2">
+      <div><div class="note" style="margin-bottom:4px"><b>Ranking</b></div><div class="chart tall"><canvas id="mo-chem-top"></canvas></div></div>
+      <div><div class="note" style="margin-bottom:4px"><b>Trend by year</b></div><div class="chart tall"><canvas id="mo-chem-trend"></canvas></div></div>
+    </div>
+    <div id="mo-chem-tbl" style="margin-top:12px"></div>
+  </div>
+  <div class="card">
     <div class="card-h"><h3>MoA code comparison by year</h3><span class="note">uses the system, metric, years &amp; mixture setting above</span></div>
     <div class="filters" style="margin-bottom:10px"><label>Codes to compare<div id="mo-codes"></div></label></div>
     <div class="chart"><canvas id="mo-cmp-chart"></canvas></div>
@@ -330,7 +352,7 @@ function parseWorkbook(buf, name){
   const master = rows('master_import').map(r=>({
     common_name:clean(r.common_name).toLowerCase(), concentration:clean(r.concentration),
     formulation_type:clean(r.formulation_type), origin:clean(r.origin), category:clean(r.category),
-    quantity_kg:num(r.quantity_kg), value_bht:num(r.value_bht), ai_kg:num(r.ai_kg), year:parseInt(r.year,10),
+    quantity_kg:num(r.quantity_kg), value_bht:(num(r.value_bht)||null), ai_kg:num(r.ai_kg), year:parseInt(r.year,10),
   })).filter(r=>r.common_name && isFinite(r.year));
   const reg = rows('reg_no').map(r=>({
     reg_no:clean(r.reg_no), trade_name:clean(r.trade_name), common_name_original:clean(r.common_name_original),
@@ -416,6 +438,7 @@ function startApp(DATA){
 const M = DATA.master, R = DATA.reg;
 const TODAY = new Date().toISOString().slice(0,10);
 const YEARS = [...new Set(M.map(r=>r.year))].sort((a,b)=>a-b);
+const NOVAL = new Set(YEARS.filter(y=>!M.some(r=>r.year===y && r.value_bht!=null)));   // years with no value data
 
 /* ---------- utilities ---------- */
 const $ = id => document.getElementById(id);
@@ -438,10 +461,11 @@ function fillMetricSelect(sel, def='quantity_kg', exclude=[]){
   sel.innerHTML = Object.entries(METRICS).filter(([k])=>!exclude.includes(k))
     .map(([k,m])=>`<option value="${k}" ${k===def?'selected':''}>${m.label}</option>`).join('');
 }
-function agg(rows){
-  let q=0,v=0,a=0;
-  for(const r of rows){ q+=r.quantity_kg||0; v+=r.value_bht||0; a+=r.ai_kg||0; }
-  return {quantity_kg:q, value_bht:v, ai_kg:a, price:q? v/q : null, n:rows.length};
+function agg(rows){   // value_bht null = no value data; price uses only rows that have a value
+  let q=0,v=0,a=0,qv=0,nv=0;
+  for(const r of rows){ q+=r.quantity_kg||0; a+=r.ai_kg||0;
+    if(r.value_bht!=null){ v+=r.value_bht; qv+=r.quantity_kg||0; nv++; } }
+  return {quantity_kg:q, value_bht:nv? v : null, ai_kg:a, price:qv? v/qv : null, n:rows.length};
 }
 function groupBy(rows,f){ const m=new Map(); for(const r of rows){const k=f(r); if(!m.has(k))m.set(k,[]); m.get(k).push(r);} return m; }
 function byYear(rows){ const g=groupBy(rows,r=>r.year); return YEARS.map(y=>agg(g.get(y)||[])); }
@@ -548,14 +572,14 @@ function combo(host, options, {placeholder='Type to search…', value='', allowE
 }
 
 /* ---------- multi-select (checkbox dropdown) ---------- */
-function multi(host, options, selected, onChange, allLabel='All'){
+function multi(host, options, selected, onChange, allLabel='All', labelFn=o=>o){
   host = typeof host==='string'? $(host) : host;
   for(const s of [...selected]) if(!options.includes(s)) selected.delete(s);
-  const summ = selected.size ? (selected.size<=2?[...selected].join(', '):`${selected.size} selected`) : allLabel;
+  const summ = selected.size ? (selected.size<=2?[...selected].map(labelFn).join(', '):`${selected.size} selected`) : allLabel;
   const wasOpen = host.querySelector('details')?.open;
   host.innerHTML = `<details class="ms" ${wasOpen?'open':''}><summary>${esc(summ)}</summary><div class="box">
     <label><button class="btn" type="button" data-clear style="padding:3px 8px;font-size:12px">Clear</button></label>
-    ${options.map(o=>`<label><input type="checkbox" value="${esc(o)}" ${selected.has(o)?'checked':''}> ${esc(o)}</label>`).join('')}
+    ${options.map(o=>`<label><input type="checkbox" value="${esc(o)}" ${selected.has(o)?'checked':''}> ${esc(labelFn(o))}</label>`).join('')}
     </div></details>`;
   host.querySelectorAll('input[type=checkbox]').forEach(cb=>cb.onchange=()=>{ cb.checked?selected.add(cb.value):selected.delete(cb.value); onChange(); });
   host.querySelector('[data-clear]').onclick=()=>{selected.clear(); onChange();};
@@ -761,6 +785,7 @@ function initMarket(){
   $('mk-yoy-year').onchange=renderMarket;
   renderMarket();
   initMoa();
+  initDrill();
 }
 function renderMarket(){
   const mk=$('mk-metric').value;
@@ -786,7 +811,8 @@ function renderMarket(){
   const tot=[...groupBy(M,r=>r.origin)].map(([o,rs])=>[o,agg(rs)[shareMk]]).sort((a,b)=>b[1]-a[1]);
   const top=tot.slice(0,topN).map(x=>x[0]);
   const yg=groupBy(M,r=>r.year);
-  const shares=YEARS.map(y=>{const rs=yg.get(y)||[]; const T=agg(rs)[shareMk]||1; const o={};
+  const shares=YEARS.map(y=>{const rs=yg.get(y)||[]; const T=agg(rs)[shareMk]; const o={};
+    if(!T){ for(const c of [...top,'Other']) o[c]=null; return o; }
     for(const c of top) o[c]=agg(rs.filter(r=>r.origin===c))[shareMk]/T*100;
     o.Other=100-top.reduce((s,c)=>s+o[c],0); return o;});
   drawChart('mk-country-chart',{type:'bar',data:{labels:YEARS,datasets:[...top,'Other'].map((c,i)=>({label:c,data:shares.map(s=>s[c]),
@@ -828,25 +854,33 @@ function moaAgg(rows, sys, split){
     const w = split? 1/ms.length : 1;
     for(const m of ms){
       let o = out.get(m.code);
-      if(!o){ o={code:m.code, moa:m.moa, quantity_kg:0, value_bht:0, ai_kg:0, chems:new Map()}; out.set(m.code,o); }
-      const q=(r.quantity_kg||0)*w, v=(r.value_bht||0)*w, a=(r.ai_kg||0)*w;
-      o.quantity_kg+=q; o.value_bht+=v; o.ai_kg+=a;
-      const c = o.chems.get(r.common_name) || {quantity_kg:0,value_bht:0,ai_kg:0};
-      c.quantity_kg+=q; c.value_bht+=v; c.ai_kg+=a; o.chems.set(r.common_name,c);
+      if(!o){ o={code:m.code, moa:m.moa, quantity_kg:0, value_bht:0, ai_kg:0, qv:0, nv:0, chems:new Map()}; out.set(m.code,o); }
+      const q=(r.quantity_kg||0)*w, hv=r.value_bht!=null, v=hv?r.value_bht*w:0, a=(r.ai_kg||0)*w;
+      o.quantity_kg+=q; o.value_bht+=v; o.ai_kg+=a; if(hv){o.qv+=q; o.nv++;}
+      const c = o.chems.get(r.common_name) || {quantity_kg:0,value_bht:0,ai_kg:0,qv:0,nv:0};
+      c.quantity_kg+=q; c.value_bht+=v; c.ai_kg+=a; if(hv){c.qv+=q; c.nv++;} o.chems.set(r.common_name,c);
     }
   }
-  for(const o of out.values()){ o.price=o.quantity_kg? o.value_bht/o.quantity_kg : null;
-    for(const c of o.chems.values()) c.price=c.quantity_kg? c.value_bht/c.quantity_kg : null; }
+  const fin = x => { x.price = x.qv? x.value_bht/x.qv : null; if(!x.nv) x.value_bht = null; };
+  for(const o of out.values()){ fin(o); for(const c of o.chems.values()) fin(c); }
   return out;
 }
 const topChems = (o,mk,n=3) => [...o.chems].sort((a,b)=>(b[1][mk]||0)-(a[1][mk]||0)).slice(0,n).map(x=>x[0]).join(', ');
-const MO = {sys:null, codes:new Set()};
+// natural MoA code order: 0,1,1A,1B,2 ... 16.1 ... then letter codes (M01, P05, U, UN)
+function codeCmp(a,b){
+  const pa=String(a).match(/^(\d+(?:\.\d+)?)(.*)$/), pb=String(b).match(/^(\d+(?:\.\d+)?)(.*)$/);
+  if(pa&&pb) return (parseFloat(pa[1])-parseFloat(pb[1])) || pa[2].localeCompare(pb[2],undefined,{numeric:true});
+  if(pa) return -1; if(pb) return 1;
+  return String(a).localeCompare(String(b),undefined,{numeric:true});
+}
+const MO = {sys:null, codes:new Set(), dsys:null, dcodes:new Set(), chemKey:null, chems:new Set()};
 function initMoa(){
   fillMetricSelect($('mo-metric'));
   const yo=YEARS.map(y=>`<option>${y}</option>`).join('');
   $('mo-from').innerHTML=yo; $('mo-to').innerHTML=yo;
   $('mo-from').value=YEARS[Math.max(0,YEARS.length-5)]; $('mo-to').value=YEARS[YEARS.length-1];
   ['mo-sys','mo-metric','mo-from','mo-to','mo-topn','mo-split'].forEach(id=>$(id).onchange=renderMoa);
+
   renderMoa();
 }
 function renderMoa(){
@@ -868,7 +902,9 @@ function renderMoa(){
   const show = ranked.slice(0,topN);
   drawChart('mo-top-chart',{type:'bar',data:{labels:show.map(o=>`${sys} ${o.code} · ${clip(o.label)}`),
       datasets:[{label:METRICS[mk].label,data:show.map(o=>o[mk]),backgroundColor:show.map((o,i)=>PAL[i%PAL.length])}]},
-    options:{...baseOpts('',METRICS[mk].d),indexAxis:'y',plugins:{legend:{display:false},
+    options:{...baseOpts('',METRICS[mk].d),indexAxis:'y',onClick:(e,els)=>{ if(els.length){ $('dr-sys').value=sys; MO.dsys=sys; MO.dcodes=new Set([show[els[0].index].code]); renderDrill(); $('mo-code').scrollIntoView({behavior:'smooth',block:'center'}); } },
+      onHover:(e,els)=>{ e.native.target.style.cursor=els.length?'pointer':'default'; },
+      plugins:{legend:{display:false},
       tooltip:{callbacks:{label:c=>`${METRICS[mk].label}: ${fmt(c.parsed.x,METRICS[mk].d)}`, afterLabel:c=>`Top: ${show[c.dataIndex].top}`}}},
       scales:{x:{beginAtZero:true,ticks:{callback:v=>short(v)}},y:{ticks:{font:{size:11}}}}}});
   table('mo-top-tbl',[
@@ -880,22 +916,102 @@ function renderMoa(){
 
   // comparison: default to current top 5 when the system changes
   if(MO.sys!==sys){ MO.sys=sys; MO.codes=new Set(ranked.slice(0,5).map(o=>o.code)); }
-  const codeOpts = uniq(ranked.map(o=>o.code));
+  const codeOpts = ranked.map(o=>o.code).sort(codeCmp);
   const byCode = new Map(ranked.map(o=>[o.code,o]));
-  multi('mo-codes', codeOpts, MO.codes, renderMoa, 'Choose codes…');
+  multi('mo-codes', codeOpts, MO.codes, renderMoa, 'Choose codes…', c=>`${sys} ${c} · ${clip(byCode.get(c).label,45)}`);
   const years = YEARS.filter(y=>y>=f && y<=t);
   const perYear = years.map(y=>moaAgg(rows.filter(r=>r.year===y),sys,split));
-  const sel = [...MO.codes].filter(c=>byCode.has(c)).sort((a,b)=>(byCode.get(b)[mk]||0)-(byCode.get(a)[mk]||0));
+  const sel = [...MO.codes].filter(c=>byCode.has(c)).sort(codeCmp);
   lineChart('mo-cmp-chart', years, sel.map(c=>({label:`${sys} ${c} · ${clip(byCode.get(c).label,30)}`,
-    data:perYear.map(m=>m.has(c)? m.get(c)[mk] : (mk==='price'?null:0))})), mk);
+    data:perYear.map((m,i)=>m.has(c)? m.get(c)[mk] : (mk==='price'||(mk==='value_bht'&&NOVAL.has(years[i]))?null:0))})), mk);
   table('mo-cmp-tbl',[
     {k:'code',label:`${sys} code`},{k:'moa',label:'Mode of action'},
     {k:'first',label:String(years[0]),num:1,fmt:v=>fmt(v,METRICS[mk].d)},{k:'last',label:String(years[years.length-1]),num:1,fmt:v=>fmt(v,METRICS[mk].d)},
     {k:'chg',label:'Change %',num:1,fmt:v=>v==null?'–':fmt(v,1)+'%',cls:v=>v==null?'':v>=0?'pos':'neg'},
     {k:'total',label:`Total ${f}–${t}`,num:1,fmt:v=>fmt(v,METRICS[mk].d)},{k:'top',label:'Top common names'},
-  ], sel.map(c=>{ const o=byCode.get(c); const a=perYear[0].get(c)?.[mk]||0, b=perYear[perYear.length-1].get(c)?.[mk]||0;
-      return {code:c, moa:o.moa, first:a, last:b, chg:a? (b-a)/a*100 : null, total:o[mk], top:o.top}; }),
+  ], sel.map(c=>{ const o=byCode.get(c); const a=perYear[0].get(c)?.[mk]??null, b=perYear[perYear.length-1].get(c)?.[mk]??null;
+      return {code:c, moa:o.moa, first:a, last:b, chg:(a && b!=null)? (b-a)/a*100 : null, total:o[mk], top:o.top}; }),
   {filename:`compare_${sys}_moa.csv`});
+}
+function chemGroup(rows, sys, codes, split){   // common names in the selected code(s); each row counted once
+  const m=new Map();
+  for(const r of rows){
+    const ms=moaOf(r.common_name).filter(x=>x.sys===sys); if(!ms.length) continue;
+    const hit=ms.filter(x=>codes.has(x.code)); if(!hit.length) continue;
+    const w = split? hit.length/ms.length : 1;
+    let c=m.get(r.common_name);
+    if(!c){ c={cn:r.common_name, quantity_kg:0, value_bht:0, ai_kg:0, qv:0, nv:0, codes:ms.map(x=>x.code).join(' + ')}; m.set(r.common_name,c); }
+    c.quantity_kg+=(r.quantity_kg||0)*w; c.ai_kg+=(r.ai_kg||0)*w;
+    if(r.value_bht!=null){ c.value_bht+=r.value_bht*w; c.qv+=(r.quantity_kg||0)*w; c.nv++; }
+  }
+  for(const c of m.values()){ c.price=c.qv? c.value_bht/c.qv : null; if(!c.nv) c.value_bht=null; }
+  return m;
+}
+function initDrill(){
+  fillMetricSelect($('dr-metric'));
+  const yo=YEARS.map(y=>`<option>${y}</option>`).join('');
+  $('dr-from').innerHTML=yo; $('dr-to').innerHTML=yo;
+  $('dr-from').value=YEARS[Math.max(0,YEARS.length-5)]; $('dr-to').value=YEARS[YEARS.length-1];
+  $('dr-sys').value='IRAC';
+  ['dr-sys','dr-metric','dr-from','dr-to','dr-split','dr-topn'].forEach(id=>$(id).onchange=renderDrill);
+  renderDrill();
+}
+function renderDrill(){
+  const sys=$('dr-sys').value, mk=$('dr-metric').value, split=$('dr-split').value==='split';
+  let f=+$('dr-from').value, t=+$('dr-to').value; if(f>t)[f,t]=[t,f];
+  const rows=M.filter(r=>r.year>=f && r.year<=t);
+  const ranked=[...moaAgg(rows,sys,split).values()].sort((a,b)=>(b[mk]||0)-(a[mk]||0));
+  ranked.forEach(o=>o.label=moaShort(o.moa));
+  const byCode=new Map(ranked.map(o=>[o.code,o]));
+  const years=YEARS.filter(y=>y>=f && y<=t);
+  renderMoaChems(sys, mk, split, ranked, byCode, years, rows, f, t);
+}
+function renderMoaChems(sys, mk, split, ranked, byCode, years, rows, f, t){
+  const codeLabel = c => `${sys} ${c}` + (byCode.has(c)? ` · ${clip(byCode.get(c).label,45)}` : '');
+  // selected codes: default = top code of the system
+  if(MO.dsys!==sys){ MO.dsys=sys; MO.dcodes=new Set(ranked.length?[ranked[0].code]:[]); }
+  for(const c of [...MO.dcodes]) if(!byCode.has(c)) MO.dcodes.delete(c);
+  if(!MO.dcodes.size && ranked.length) MO.dcodes.add(ranked[0].code);
+  multi('mo-code', ranked.map(o=>o.code).sort(codeCmp), MO.dcodes, renderDrill, 'Choose code(s)…', codeLabel);
+  if(!MO.dcodes.size){ $('mo-chem-tbl').innerHTML='<div class="empty">No data</div>'; return; }
+
+  const d=METRICS[mk].d, n=+$('dr-topn').value, multiCode=MO.dcodes.size>1;
+  const grpName = [...MO.dcodes].sort(codeCmp).map(c=>`${sys} ${c}`).join(', ');
+  const chems=[...chemGroup(rows,sys,MO.dcodes,split).values()].sort((a,b)=>(b[mk]||0)-(a[mk]||0));
+  const T=chems.reduce((s,c)=>s+(c[mk]||0),0)||1;
+  const yearMaps=years.map(y=>chemGroup(rows.filter(r=>r.year===y),sys,MO.dcodes,split));
+  const yv=(cn,i)=>{ const c=yearMaps[i].get(cn); return c? c[mk] : (mk==='price'||(mk==='value_bht'&&NOVAL.has(years[i]))?null:0); };
+  chems.forEach((c,i)=>{ c.rank=i+1; c.share=mk==='price'?null:(c[mk]||0)/T*100;
+    c.first=yv(c.cn,0); c.last=yv(c.cn,years.length-1);
+    c.chg=(c.first && c.last!=null)? (c.last-c.first)/c.first*100 : null; c.isNew=!c.first && c.last>0; });
+
+  const top=chems.slice(0,n);
+  // colour bars by code when several codes are selected
+  const codeList=[...MO.dcodes].sort(codeCmp), colOf=c=>{ const k=codeList.findIndex(x=>c.codes.split(' + ').includes(x)); return PAL[(k<0?0:k)%PAL.length]; };
+  drawChart('mo-chem-top',{type:'bar',data:{labels:top.map(c=>clip(c.cn,40)),
+      datasets:[{label:METRICS[mk].label,data:top.map(c=>c[mk]),backgroundColor:multiCode?top.map(colOf):PAL[0]}]},
+    options:{...baseOpts('',d),indexAxis:'y',plugins:{legend:{display:false},
+      tooltip:{callbacks:{title:c=>top[c[0].dataIndex].cn,label:c=>`${METRICS[mk].label}: ${fmt(c.parsed.x,d)}`,
+        afterLabel:c=>{const x=top[c.dataIndex]; return `${sys} code: ${x.codes}` + (x.share==null?'':`\nShare in ${grpName}: ${x.share.toFixed(1)}%`);}}}},
+      scales:{x:{beginAtZero:true,ticks:{callback:v=>short(v)}},y:{ticks:{font:{size:11}}}}}});
+  if(multiCode) $('mo-chem-top').parentElement.previousElementSibling.innerHTML =
+    '<b>Ranking</b> · colour = code: '+codeList.map((c,k)=>`<span style="color:${PAL[k%PAL.length]};font-weight:700">■ ${sys} ${esc(c)}</span>`).join(' &nbsp;');
+  else $('mo-chem-top').parentElement.previousElementSibling.innerHTML='<b>Ranking</b>';
+
+  // trend: default = top 5 of the current selection
+  const key=sys+'|'+codeList.join(',');
+  if(MO.chemKey!==key){ MO.chemKey=key; MO.chems=new Set(chems.slice(0,5).map(c=>c.cn)); }
+  multi('mo-chems', chems.map(c=>c.cn), MO.chems, renderDrill, 'Choose common names…');
+  const sel=chems.filter(c=>MO.chems.has(c.cn));
+  lineChart('mo-chem-trend', years, sel.map(c=>({label:clip(c.cn,35), data:years.map((y,i)=>yv(c.cn,i))})), mk);
+
+  table('mo-chem-tbl',[
+    {k:'rank',label:'#',num:1},{k:'cn',label:'Common name'},{k:'codes',label:`${sys} code`},
+    {k:'quantity_kg',label:'Qty (kg)',num:1,fmt:v=>fmt(v)},{k:'value_bht',label:'Value (THB)',num:1,fmt:v=>fmt(v)},
+    {k:'price',label:'THB/kg',num:1,fmt:v=>fmt(v,2)},{k:'share',label:'Share in selection %',num:1,fmt:v=>v==null?'–':fmt(v,1)},
+    {k:'first',label:String(years[0]),num:1,fmt:v=>fmt(v,d)},{k:'last',label:String(years[years.length-1]),num:1,fmt:v=>fmt(v,d)},
+    {k:'chg',label:'Change %',num:1,fmt:(v,r)=>v!=null?fmt(v,1)+'%':r.isNew?'new':'–',cls:(v,r)=>v!=null?(v>=0?'pos':'neg'):r.isNew?'pos':''},
+  ], top, {filename:`${sys}_${codeList.join('-')}_top${n}_${f}-${t}.csv`});
 }
 
 /* =====================================================================
