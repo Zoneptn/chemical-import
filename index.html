@@ -164,31 +164,16 @@ tr:hover td{background:#fafbfc}
 <section id="p-plist">
   <div class="card">
     <div class="filters">
-      <label>Active ingredient(s) — type to add, pick 1 or more<div id="pl-ai"></div></label>
-      <label>Match<select id="pl-mode">
-        <option value="contains">Products containing all selected</option>
-        <option value="exact">Exactly this combination</option>
-      </select></label>
+      <label>Chemical in pesticide list (type to search)<div id="pl-cn"></div></label>
       <label>Formulation type<select id="pl-form"></select></label>
       <label>Concentration<select id="pl-conc"></select></label>
     </div>
-    <div id="pl-chips" class="row" style="margin-top:10px"></div>
   </div>
-  <div class="kpis" id="pl-kpi"></div>
   <div class="card">
-    <div class="card-h"><h3>Pesticide list results</h3><span class="note">compared with reg_no (active) and master_import · same AIs in any order</span></div>
+    <div id="pl-head" style="font-size:16px;font-weight:650"></div>
+    <div id="pl-sub" class="note" style="margin:2px 0 12px"></div>
     <div id="pl-tbl"></div>
-  </div>
-  <div class="card">
-    <div class="card-h"><h3>Dose of each active ingredient: standalone vs. in mixtures</h3>
-      <div class="row"><span class="note">Source</span><select id="pl-src" style="width:auto">
-        <option value="plist">Pesticide list</option><option value="reg">Registered (reg_no, active)</option><option value="imp">Imported (master_import)</option>
-      </select>
-      <span class="chk"><input type="checkbox" id="pl-sameform"> Same formulation only</span>
-      <span class="chk"><input type="checkbox" id="pl-notech" checked> Exclude technical grade (TECH./TC)</span></div></div>
-    <div id="pl-dose-sum"></div>
-    <div class="chart" id="pl-dose-wrap"><canvas id="pl-dose-chart"></canvas></div>
-    <div id="pl-dose-tbl" style="margin-top:12px"></div>
+    <div class="note" style="margin-top:8px">Standalone = single-ingredient products registered in reg_no (not expired), technical grade excluded.</div>
   </div>
 </section>
 
@@ -714,115 +699,55 @@ function prepPlist(){
   const names=new Map(); for(const x of PLP) for(const pt of x.p.parts) if(!names.has(pt.k)) names.set(pt.k, pt.ai);
   AI_NAMES=names; AI_BY_LABEL=new Map([...names].map(([k,v])=>[v,k]));
 }
-const PLS={ais:[], form:'', conc:''};
-let plCombo;
+const PLS={cn:'', form:'', conc:''};
+const isTech = f => /^(TECH|TC\b|TK\b)/i.test(f||'');
 function initPlist(){
   prepPlist();
   if(!PL.length){ $('p-plist').innerHTML='<div class="card warn">The Excel file has no pesticide_list sheet.</div>'; return; }
-  plCombo = combo('pl-ai', uniq([...AI_NAMES.values()]), {placeholder:'e.g. azoxystrobin', allowEmpty:true, onChange:v=>{
-    const k=AI_BY_LABEL.get(v); if(k && !PLS.ais.includes(k)) PLS.ais.push(k); plCombo.set(''); renderPlist(); }});
-  $('pl-mode').onchange=renderPlist;
-  $('pl-form').onchange=e=>{PLS.form=e.target.value; renderPlist();};
+  const names=uniq(PL.map(r=>r.common_name.toLowerCase()));
+  PLS.cn = names.find(n=>n==='azoxystrobin+difenoconazole') || names[0];
+  combo('pl-cn', names, {value:PLS.cn, onChange:v=>{PLS.cn=v; PLS.form=''; PLS.conc=''; renderPlist();}});
+  $('pl-form').onchange=e=>{PLS.form=e.target.value; PLS.conc=''; renderPlist();};
   $('pl-conc').onchange=e=>{PLS.conc=e.target.value; renderPlist();};
-  $('pl-src').onchange=renderDose; $('pl-sameform').onchange=renderDose; $('pl-notech').onchange=renderDose;
-  PLS.ais=['azoxystrobin','difenoconazole'].filter(k=>AI_NAMES.has(k));
   renderPlist();
 }
-function plMatch(p){
-  const ks=new Set(p.parts.map(x=>x.k));
-  if(!PLS.ais.every(a=>ks.has(a))) return false;
-  return $('pl-mode').value==='exact' ? ks.size===PLS.ais.length : true;
+function fillPick(sel, opts, val){   // dropdown without "All": keeps value if valid, else first option
+  sel.innerHTML=opts.map(o=>`<option value="${esc(o)}">${esc(o||'(blank)')}</option>`).join('');
+  sel.value=opts.includes(val)?val:(opts[0]??''); return sel.value;
 }
 function renderPlist(){
-  // chips
-  $('pl-chips').innerHTML = PLS.ais.length
-    ? PLS.ais.map((k,i)=>`<span class="chip">${esc(AI_NAMES.get(k))}<button data-i="${i}" title="Remove">✕</button></span>`).join('')+
-      ` <button class="btn" id="pl-clear" style="padding:3px 10px;font-size:12px">Clear all</button>`
-    : '<span class="note">No active ingredient selected — showing the whole pesticide list.</span>';
-  $('pl-chips').querySelectorAll('.chip button').forEach(b=>b.onclick=()=>{PLS.ais.splice(+b.dataset.i,1); renderPlist();});
-  if($('pl-clear')) $('pl-clear').onclick=()=>{PLS.ais=[]; renderPlist();};
-
-  const base=PLP.filter(x=>plMatch(x.p));
-  PLS.form=fillSelect($('pl-form'), uniq(base.filter(x=>!PLS.conc||x.concentration===PLS.conc).map(x=>x.formulation_type)), PLS.form, 'All');
-  PLS.conc=fillSelect($('pl-conc'), uniq(base.filter(x=>!PLS.form||x.formulation_type===PLS.form).map(x=>x.concentration)), PLS.conc, 'All');
-  const rows=base.filter(x=>(!PLS.form||x.formulation_type===PLS.form)&&(!PLS.conc||x.concentration===PLS.conc)).map(x=>{
-    const rf=x.p.full?REG_FULL.get(x.p.full)||0:0, rs=REG_SF.get(x.p.sf)||0, inf=x.p.full?IMP_FULL.get(x.p.full):null, ins=IMP_SF.get(x.p.sf);
-    return {...x, nai:x.p.parts.length, reg_same:rf, reg_any:rs, imp_same:inf?inf.q:0, imp_any:ins?ins.q:0, last:ins?ins.last:null};
-  });
-  $('pl-kpi').innerHTML=[
-    ['Products in pesticide list',rows.length],['Standalone',rows.filter(r=>r.nai===1).length],['Mixtures',rows.filter(r=>r.nai>1).length],
-    ['Registered (same conc.)',rows.filter(r=>r.reg_same).length],['Imported (any conc.)',rows.filter(r=>r.imp_any).length],
-  ].map(([l,v])=>`<div class="kpi"><div class="l">${l}</div><div class="v">${fmt(v)}</div></div>`).join('');
-  rows.sort((a,b)=>a.nai-b.nai || a.common_name.localeCompare(b.common_name));
+  const base=PLP.filter(x=>x.common_name.toLowerCase()===PLS.cn);
+  PLS.form=fillPick($('pl-form'), uniq(base.map(x=>x.formulation_type)), PLS.form);
+  PLS.conc=fillPick($('pl-conc'), uniq(base.filter(x=>x.formulation_type===PLS.form).map(x=>x.concentration)), PLS.conc);
+  const prod=base.find(x=>x.formulation_type===PLS.form && x.concentration===PLS.conc);
+  if(!prod){ $('pl-head').textContent='–'; $('pl-sub').textContent=''; $('pl-tbl').innerHTML=''; return; }
+  const p=prod.p, nReg=p.full?REG_FULL.get(p.full)||0:0;
+  $('pl-head').textContent=`${prod.common_name}  ${prod.concentration}  ${prod.formulation_type}`;
+  $('pl-sub').textContent=`${prod.gazette||''}${prod.gazette?' · ':''}this exact product: ${nReg} active registration${nReg===1?'':'s'} in reg_no`;
+  const rows=[];
+  for(const pt of p.parts){
+    const g=new Map();
+    for(const x of REGA){
+      if(x.p.parts.length!==1 || x.p.parts[0].k!==pt.k || isTech(x.p.form)) continue;
+      const pct=x.p.parts[0].pct, key=x.p.form+'|'+pct+'|'+x.p.unit;
+      const o=g.get(key)||{form:x.p.form, pct, unit:x.p.unit, n:0}; o.n++; g.set(key,o);
+    }
+    const st=[...g.values()].sort((a,b)=>(b.form===p.form)-(a.form===p.form) || b.n-a.n);
+    const mine=`${pt.pct??'?'}%${p.unit==='W/V'?' W/V':''}`;
+    if(!st.length) rows.push({ai:pt.ai, mine, sform:'–', sconc:'No standalone registration', n:null, diff:''});
+    st.forEach((o,i)=>{
+      const diff = (pt.pct!=null && o.pct!=null && o.unit===p.unit)
+        ? (pt.pct<o.pct?`lower (${+(pt.pct/o.pct*100).toFixed(0)}% of standalone)`:pt.pct>o.pct?'higher':'same') : '';
+      rows.push({ai:i?'':pt.ai, mine:i?'':mine, sform:o.form+(o.form===p.form?' ✓':''), sconc:`${o.pct??'?'}%${o.unit==='W/V'?' W/V':''}`, n:o.n, diff});
+    });
+  }
   table('pl-tbl',[
-    {k:'common_name',label:'Common name'},{k:'concentration',label:'Concentration'},{k:'formulation_type',label:'Form.'},
-    {k:'gazette',label:'Royal Gazette'},{k:'nai',label:'# AI',num:1},
-    {k:'reg_same',label:'Registered – same conc.',num:1,fmt:v=>v?fmt(v):'–'},
-    {k:'reg_any',label:'Registered – any conc.',num:1,fmt:v=>v?fmt(v):'–'},
-    {k:'imp_same',label:'Imported kg – same conc.',num:1,fmt:v=>v?fmt(v):'–'},
-    {k:'imp_any',label:'Imported kg – any conc.',num:1,fmt:v=>v?fmt(v):'–'},
-    {k:'last',label:'Last import',num:1,fmt:v=>v||'–'},
-  ], rows, {filename:'pesticide_list_search.csv'});
-  renderDose();
-}
-function renderDose(){
-  const src=$('pl-src').value, sameForm=$('pl-sameform').checked && PLS.form, noTech=$('pl-notech').checked;
-  if(!PLS.ais.length){ $('pl-dose-sum').innerHTML='<div class="empty">Pick an active ingredient above to see its dose standalone vs. in mixtures.</div>';
-    $('pl-dose-wrap').style.display='none'; $('pl-dose-tbl').innerHTML=''; return; }
-  $('pl-dose-wrap').style.display='';
-  // collect items for each selected AI from the chosen source
-  let pool;
-  if(src==='plist') pool=PLP.map(x=>({p:x.p, name:x.common_name, conc:x.concentration, form:x.formulation_type, w:1, wl:'', extra:x.gazette}));
-  else {
-    const g=new Map(), arr=src==='reg'?REGA:IMPA;
-    for(const x of arr){ const k=x.p.full||('?'+x.r.common_name+'|'+x.r.concentration+'|'+x.p.form);
-      let o=g.get(k); if(!o){ o={p:x.p, name:x.r.common_name, conc:x.r.concentration, form:x.p.form, w:0, last:0}; g.set(k,o); }
-      o.w += src==='reg'?1:(x.r.quantity_kg||0); if(src==='imp') o.last=Math.max(o.last,x.r.year); }
-    pool=[...g.values()];
-  }
-  const items=[];
-  for(const k of PLS.ais) for(const x of pool){
-    if(sameForm && x.form!==PLS.form) continue;
-    if(noTech && /^(TECH|TC\b|TK\b)/i.test(x.form)) continue;
-    const pt=x.p.parts.find(q=>q.k===k); if(!pt) continue;
-    const partners=x.p.parts.filter(q=>q.k!==k).map(q=>q.ai+(q.pct!=null?` ${q.pct}%`:'')).join(' + ');
-    items.push({aik:k, ai:AI_NAMES.get(k)||pt.ai, pct:pt.pct, unit:x.p.unit, type:x.p.parts.length===1?'Standalone':'Mixture',
-      product:x.name, conc:x.conc, form:x.form, partners, w:x.w, last:x.last||null});
-  }
-  // summary cards
-  const rng=a=>{ const v=a.filter(x=>x!=null).sort((x,y)=>x-y); if(!v.length) return null;
-    return {min:v[0], max:v[v.length-1], med:v.length%2? v[(v.length-1)/2] : (v[v.length/2-1]+v[v.length/2])/2, n:v.length}; };
-  $('pl-dose-sum').innerHTML='<div class="dose">'+PLS.ais.map(k=>{
-    const its=items.filter(i=>i.aik===k), st=its.filter(i=>i.type==='Standalone'), mx=its.filter(i=>i.type==='Mixture');
-    const rs=rng(st.map(i=>i.pct)), rm=rng(mx.map(i=>i.pct));
-    const byForm=uniq(st.map(i=>i.form)).map(f=>`${f} ${uniq(st.filter(i=>i.form===f).map(i=>i.pct+'%'+(i.unit==='W/V'?' W/V':''))).join(', ')}`).join(' · ');
-    return `<div class="d"><b>${esc(AI_NAMES.get(k))}</b>
-      <div style="margin-top:4px"><span class="pos">■</span> Standalone: ${rs?`<b>${rs.min}–${rs.max}%</b> (${rs.n})`:'<span class="note">none</span>'}</div>
-      ${byForm?`<div class="note">${esc(byForm)}</div>`:''}
-      <div style="margin-top:4px"><span style="color:#ea580c">■</span> In mixtures: ${rm?`<b>${rm.min}–${rm.max}%</b>, median ${+rm.med.toFixed(2)}% (${rm.n})`:'<span class="note">none</span>'}</div></div>`;
-  }).join('')+'</div>';
-  // strip chart: y rows = AI × (standalone, mixture)
-  const yLab=[]; PLS.ais.forEach(k=>{ yLab.push(AI_NAMES.get(k)+' · standalone', AI_NAMES.get(k)+' · mixture'); });
-  const pt=i=>{ const a=PLS.ais.indexOf(i.aik)*2+(i.type==='Mixture'?1:0); return {x:i.pct, y:a+(Math.random()-.5)*0.35, it:i}; };
-  const ok=items.filter(i=>i.pct!=null);
-  $('pl-dose-wrap').style.height=Math.max(220, yLab.length*48+90)+'px';
-  drawChart('pl-dose-chart',{type:'scatter',data:{datasets:[
-      {label:'Standalone',data:ok.filter(i=>i.type==='Standalone').map(pt),backgroundColor:'#1d6b45cc',pointRadius:6,pointHoverRadius:8},
-      {label:'Mixture',data:ok.filter(i=>i.type==='Mixture').map(pt),backgroundColor:'#ea580cb3',pointRadius:5,pointHoverRadius:7},
-    ]},
-    options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{labels:{boxWidth:12}},
-      tooltip:{callbacks:{label:c=>{const i=c.raw.it; return `${i.product} ${i.conc} ${i.form}`;},
-        afterLabel:c=>{const i=c.raw.it; return `${i.ai}: ${i.pct}% ${i.unit}`+(src==='reg'?` · ${i.w} reg.`:src==='imp'?` · ${fmt(i.w)} kg`:'');}}}},
-      scales:{x:{beginAtZero:true,title:{display:true,text:'Concentration of the active ingredient (%)'}},
-        y:{min:-0.6,max:yLab.length-0.4,reverse:true,ticks:{stepSize:1,autoSkip:false,callback:v=>Number.isInteger(v)?yLab[v]:''},grid:{color:c=>c.tick&&c.tick.value%2===0?'#d1d5db':'#f1f5f9'}}}}});
-  // table
-  items.sort((a,b)=>a.ai.localeCompare(b.ai) || (a.type<b.type?1:-1) || (b.pct||0)-(a.pct||0));
-  table('pl-dose-tbl',[
-    {k:'ai',label:'Active ingredient'},{k:'type',label:'Type',cls:v=>v==='Standalone'?'pos':''},
-    {k:'pct',label:'AI conc. %',num:1,fmt:(v,r)=>v==null?'?':`${v}%${r.unit==='W/V'?' W/V':''}`},
-    {k:'form',label:'Form.'},{k:'product',label:'Product (common name)'},{k:'conc',label:'Full concentration'},{k:'partners',label:'Partner AI(s)'},
-    ...(src==='reg'?[{k:'w',label:'Active reg.',num:1}]:src==='imp'?[{k:'w',label:'Imported kg',num:1,fmt:v=>fmt(v)},{k:'last',label:'Last import',num:1}]:[]),
-  ], items, {filename:`dose_${src}.csv`});
+    {k:'ai',label:'Active ingredient',fmt:v=>v?`<b>${esc(v)}</b>`:''},
+    {k:'mine',label:'In this product',fmt:v=>v?`<b>${esc(v)}</b>`:''},
+    {k:'sform',label:'Standalone formulation'},{k:'sconc',label:'Standalone concentration'},
+    {k:'n',label:'Active registrations',num:1,fmt:v=>v==null?'–':fmt(v)},
+    {k:'diff',label:'This product vs standalone',cls:v=>v.startsWith('lower')?'neg':v==='higher'?'pos':''},
+  ], rows, {pageSize:200, filename:`standalone_${PLS.cn.replace(/[^\w+-]/g,'_')}.csv`});
 }
 
 /* =====================================================================
