@@ -216,8 +216,19 @@ tr:hover td{background:#fafbfc}
     <div id="mo-chem-tbl" style="margin-top:12px"></div>
   </div>
   <div class="card">
-    <div class="card-h"><h3>MoA code comparison by year</h3><span class="note">uses the system, metric, years &amp; mixture setting above</span></div>
-    <div class="filters" style="margin-bottom:10px"><label>Codes to compare<div id="mo-codes"></div></label></div>
+    <div class="card-h"><h3>MoA code comparison by year</h3><span class="note">independent filters</span></div>
+    <div class="filters" style="margin-bottom:10px">
+      <label>System<select id="cm-sys">
+        <option value="HRAC">HRAC – herbicide</option><option value="IRAC">IRAC – insecticide</option><option value="FRAC">FRAC – fungicide</option>
+      </select></label>
+      <label>Codes to compare<div id="mo-codes"></div></label>
+      <label>Metric<select id="cm-metric"></select></label>
+      <label>From year<select id="cm-from"></select></label>
+      <label>To year<select id="cm-to"></select></label>
+      <label>Mixtures<select id="cm-split">
+        <option value="full">Count full volume</option><option value="split">Split equally between codes</option>
+      </select></label>
+    </div>
     <div class="chart"><canvas id="mo-cmp-chart"></canvas></div>
     <div id="mo-cmp-tbl" style="margin-top:12px"></div>
   </div>
@@ -646,6 +657,7 @@ function initMarket(){
   $('mk-yoy-year').onchange=renderMarket;
   renderMarket();
   initMoa();
+  initMoaCmp();
   initDrill();
 }
 function renderMarket(){
@@ -775,11 +787,27 @@ function renderMoa(){
     {k:'nchem',label:'# common names',num:1},{k:'top',label:'Top common names'},
   ], ranked.slice(0,topN), {filename:`top_${sys}_moa_${f}-${t}.csv`});
 
-  // comparison: default to current top 5 when the system changes
+}
+function initMoaCmp(){
+  fillMetricSelect($('cm-metric'));
+  const yo=YEARS.map(y=>`<option>${y}</option>`).join('');
+  $('cm-from').innerHTML=yo; $('cm-to').innerHTML=yo;
+  $('cm-from').value=YEARS[0]; $('cm-to').value=YEARS[YEARS.length-1];
+  $('cm-sys').value='FRAC';
+  ['cm-sys','cm-metric','cm-from','cm-to','cm-split'].forEach(id=>$(id).onchange=renderMoaCmp);
+  renderMoaCmp();
+}
+function renderMoaCmp(){
+  const sys=$('cm-sys').value, mk=$('cm-metric').value, split=$('cm-split').value==='split';
+  let f=+$('cm-from').value, t=+$('cm-to').value; if(f>t)[f,t]=[t,f];
+  const rows=M.filter(r=>r.year>=f && r.year<=t);
+  const ranked=[...moaAgg(rows,sys,split).values()].sort((a,b)=>(b[mk]||0)-(a[mk]||0));
+  ranked.forEach(o=>{o.label=moaShort(o.moa); o.top=topChems(o,mk);});
+  // default to the top 5 codes when the system changes
   if(MO.sys!==sys){ MO.sys=sys; MO.codes=new Set(ranked.slice(0,5).map(o=>o.code)); }
   const codeOpts = ranked.map(o=>o.code).sort(codeCmp);
   const byCode = new Map(ranked.map(o=>[o.code,o]));
-  multi('mo-codes', codeOpts, MO.codes, renderMoa, 'Choose codes…', c=>`${sys} ${c} · ${clip(byCode.get(c).label,45)}`);
+  multi('mo-codes', codeOpts, MO.codes, renderMoaCmp, 'Choose codes…', c=>`${sys} ${c} · ${clip(byCode.get(c).label,45)}`);
   const years = YEARS.filter(y=>y>=f && y<=t);
   const perYear = years.map(y=>moaAgg(rows.filter(r=>r.year===y),sys,split));
   const sel = [...MO.codes].filter(c=>byCode.has(c)).sort(codeCmp);
